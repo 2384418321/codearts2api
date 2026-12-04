@@ -122,7 +122,7 @@ describe("update UI", () => {
     )
     expect((await screen.findByText("正在切换并重启")).textContent).toBe("正在切换并重启")
     await waitFor(() => expect(screen.getByText("更新成功")).toBeTruthy(), { timeout: 4000 })
-    expect(screen.getAllByText("v0.1.17")).toHaveLength(2)
+    expect(screen.getAllByText("v0.1.17")).toHaveLength(1)
   })
 
   test("keeps polling after the apply connection drops and clears the error on success", async () => {
@@ -146,7 +146,7 @@ describe("update UI", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("socket hang up"))
     await waitFor(() => expect(screen.getByText("更新成功")).toBeTruthy(), { timeout: 4000 })
     expect(screen.queryByRole("alert")).toBeNull()
-    expect(screen.getAllByText("v0.1.17")).toHaveLength(2)
+    expect(screen.getAllByText("v0.1.17")).toHaveLength(1)
     confirm.mockRestore()
   })
 

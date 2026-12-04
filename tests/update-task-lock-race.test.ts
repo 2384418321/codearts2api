@@ -48,7 +48,7 @@ const service = createUpdateService({
   appRoot,
   home,
   currentVersion: "0.1.16",
-  fetchImpl: async () => new Response(JSON.stringify({ tag_name: "v0.1.17", name: "v0.1.17", draft: false, prerelease: false }), { status: 200 }),
+  fetchImpl: async () => new Response(JSON.stringify({ sha: "abcdef1234567890abcdef1234567890abcdef12", commit: { message: "x", author: { date: "2026-11-28T00:00:00Z" } } }), { status: 200 }),
   run: async (_command, args) => {
     if (args[0] === "clone") {
       const staging = args.at(-1)

@@ -37,15 +37,13 @@ async function stageUpstream(staging: string) {
   }
 }
 
-function release(tag = "v0.1.17") {
+const APP_SHA = "1234567890abcdef1234567890abcdef12345678"
+
+/** 应用轨已改为「跟随 fork 分支 HEAD commit」，check 读取的是 commits/<branch> 的形状。 */
+function release(sha = APP_SHA) {
   return {
-    tag_name: tag,
-    name: tag,
-    body: "- feat: online update",
-    html_url: `https://github.com/2384418321/codearts2api/releases/tag/${tag}`,
-    published_at: "2026-11-28T00:00:00Z",
-    draft: false,
-    prerelease: false,
+    sha,
+    commit: { message: "feat: online update\n\nbody", author: { date: "2026-11-28T00:00:00Z" } },
   }
 }
 
@@ -71,9 +69,9 @@ describe("update service", () => {
 
     const state = await service.check()
     expect(requested).toEqual([
-      "https://gh-proxy.com/https://api.github.com/repos/2384418321/codearts2api/releases/latest",
+      "https://gh-proxy.com/https://api.github.com/repos/2384418321/codearts2api/commits/deploy%2Ftrae-member-production",
     ])
-    expect(state.latest?.version).toBe("0.1.17")
+    expect(state.latestApp?.shortSha).toBe(APP_SHA.slice(0, 12))
     expect(state.updateAvailable).toBe(true)
   })
 
@@ -128,15 +126,19 @@ describe("update service", () => {
     await service.check()
     const state = await service.apply()
     expect(state.phase).toBe("success")
-    expect(calls.slice(0, 3).map((call) => call.args[0])).toEqual(["clone", "install", "run"])
+    // 新流程：clone → git -C <staging> rev-parse HEAD → pnpm install → pnpm run build
+    const firstCommands = calls.map((call) => call.args[0])
+    expect(firstCommands[0]).toBe("clone")
+    expect(firstCommands).toContain("install")
+    expect(calls.some((c) => c.args[0] === "run" && c.args.includes("build"))).toBe(true)
     expect(calls[0].args).toContain("https://gh-proxy.com/https://github.com/2384418321/codearts2api.git")
-    expect(calls[1].args).toContain("--frozen-lockfile")
-    expect(calls[2].args).toContain("build")
+    expect(calls[0].args).toContain("--branch")
+    expect(calls.find((c) => c.args[0] === "install")?.args).toContain("--frozen-lockfile")
 
     const job = JSON.parse(await readFile(join(home, "update-job.json"), "utf8"))
     expect(job).toMatchObject({
-      tag: "v0.1.17",
-      version: "0.1.17",
+      tag: "0.1.16",
+      version: "0.1.16",
       appRoot,
       home,
       healthUrl: "http://127.0.0.1:8080/healthz",
@@ -199,7 +201,7 @@ describe("update service", () => {
         if (command === "/usr/local/libexec/codearts2api-update-apply") {
           await writeFile(
             join(home, "update-state.json"),
-            JSON.stringify({ phase: "success", currentVersion: "0.1.17", updateAvailable: false }),
+            JSON.stringify({ phase: "success", currentVersion: "0.1.16", updateAvailable: false }),
           )
         }
         return { stdout: "", stderr: "" }
@@ -208,11 +210,11 @@ describe("update service", () => {
 
     await service.check()
     const state = await service.apply()
-    expect(state).toMatchObject({ phase: "success", currentVersion: "0.1.17", updateAvailable: false })
+    expect(state).toMatchObject({ phase: "success", currentVersion: "0.1.16", updateAvailable: false })
     expect(await service.status()).toMatchObject({ phase: "success" })
     expect(JSON.parse(await readFile(join(home, "update-state.json"), "utf8"))).toMatchObject({
       phase: "success",
-      currentVersion: "0.1.17",
+      currentVersion: "0.1.16",
       updateAvailable: false,
     })
   })
@@ -236,12 +238,6 @@ describe("update service", () => {
             "packages:\n  upstream:\n    resolution: {gitHosted: true, tarball: https://codeload.github.com/a/b/tar.gz/abc}\n",
           )
           await stageUpstream(staged)
-          await execFileAsync("git", ["init", "--quiet"], { cwd: staged })
-          await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: staged })
-          await execFileAsync("git", ["config", "user.name", "Test"], { cwd: staged })
-          await execFileAsync("git", ["add", "."], { cwd: staged })
-          await execFileAsync("git", ["commit", "--quiet", "-m", "release"], { cwd: staged })
-          await execFileAsync("git", ["tag", "v0.1.17"], { cwd: staged })
         }
         if (command === "pnpm" && args[0] === "run") {
           await execFileAsync(process.execPath, ["scripts/version.mjs"], {
@@ -256,7 +252,7 @@ describe("update service", () => {
     await service.check()
     await service.apply()
     const job = JSON.parse(await readFile(join(home, "update-job.json"), "utf8"))
-    expect(await readFile(join(job.stagingPath, "src/generated/version.ts"), "utf8")).toContain('"0.1.17"')
+    expect(await readFile(join(job.stagingPath, "src/generated/version.ts"), "utf8")).toContain('"0.1.16"')
   })
 
   test("leaves a built release ready for manual restart when no hook is configured", async () => {

@@ -279,8 +279,8 @@ export async function createHttpServer(host, options: any = {}) {
   // 调用方管理：只路由 API（/admin/callers/api）。页面由前端 SPA 提供，
   // 避免 caller-admin 里的旧独立页（PAGE_PATH=/admin/callers）抢先响应 SPA 路由。
   const adminApi = express.Router()
-  // 我们的管理端 POST 需要 JSON body（本服务没有 express.json()）。
-  adminApi.use(jsonBody())
+  // ⚠️ jsonBody 只挂在**自有 POST 路由**上，不能 use 全局：全局会提前消费请求体，
+  // 破坏 oauth-relay 回放等读取原始 body 的路由（实测会返回 V8 原生解析错误）。
   adminApi.use("/callers/api", adminGuard, callerAdmin.router)
   adminApi.use("/dashboard/api", adminGuard, dashboardAdmin.router)
   adminApi.use("/models/api", adminGuard, modelsAdmin.router)
@@ -295,7 +295,7 @@ export async function createHttpServer(host, options: any = {}) {
   adminApi.get("/account-notes", adminGuard, async (_request: any, response: any) => {
     sendAdminJson(response, 200, { notes: await accountNotes.list() })
   })
-  adminApi.post("/account-notes", adminGuard, async (request: any, response: any) => {
+  adminApi.post("/account-notes", adminGuard, jsonBody(), async (request: any, response: any) => {
     const ref = String(request.body?.ref ?? "").trim()
     const note = String(request.body?.note ?? "")
     try {
@@ -326,10 +326,13 @@ export async function createHttpServer(host, options: any = {}) {
       }
       const value =
         realm === "doubao"
-          ? await adminRpc("account.create", { provider: "doubao", mode: "cookie", cookie: result.cookie }, "browser-login")
+          ? await adminRpc(
+              "account.create",
+              { provider: "doubao", mode: "cookie", cookie: result.cookie },
+              "browser-login",
+            )
           : await adminRpc(`${realm}.addAccount`, { cookie: result.cookie }, "browser-login")
-      const accountId =
-        (value && (value.accountId ?? value.value?.accountId ?? value.saved?.accountId)) || undefined
+      const accountId = (value && (value.accountId ?? value.value?.accountId ?? value.saved?.accountId)) || undefined
       if (task) Object.assign(task, { ok: true, message: "已建号", accountId: String(accountId ?? "") })
     } catch (error) {
       if (task) Object.assign(task, { ok: false, message: error instanceof Error ? error.message : String(error) })
@@ -338,7 +341,7 @@ export async function createHttpServer(host, options: any = {}) {
     }
   }
 
-  adminApi.post("/browser-login", adminGuard, (request: any, response: any) => {
+  adminApi.post("/browser-login", adminGuard, jsonBody(), (request: any, response: any) => {
     const realm = request.body?.realm
     if (!validRealm(realm)) {
       sendAdminJson(response, 400, { error: "realm 必须是 today / todayintl / doubao" })
@@ -375,7 +378,7 @@ export async function createHttpServer(host, options: any = {}) {
   })
 
   // 内嵌登录画面：转发点击/按键（扫码一般不需要；用于「同意并继续」等按钮）
-  adminApi.post("/browser-login/input", adminGuard, async (request: any, response: any) => {
+  adminApi.post("/browser-login/input", adminGuard, jsonBody(), async (request: any, response: any) => {
     const realm = request.body?.realm
     if (!validRealm(realm)) {
       sendAdminJson(response, 400, { error: "realm 不合法" })
