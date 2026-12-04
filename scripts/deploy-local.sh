@@ -68,3 +68,5 @@ if [[ "$ok" != 1 ]]; then
 fi
 
 echo "部署成功：$VERSION（备份保留在 $BACKUP）"
+# 只保留最近一个备份，避免磁盘被历史备份占满（此前曾到 97% 触发构建失败风险）。
+ls -dt "${APP%/}".deploy-backup-* 2>/dev/null | tail -n +2 | xargs -r rm -rf
