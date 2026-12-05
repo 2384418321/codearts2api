@@ -120,34 +120,31 @@ test("PROXY_GATEWAY 开启时 /v1/* 经本服务透明转发", async (t) => {
   const proxied = await throughProxy.json()
   assert.equal(proxied.object, "list")
 
-  // ③ 反代结果应与直连一致。
+  // ③ 反代目录应是直连目录**按渠道可见性（有启用账号）过滤后的子集**。
   //
-  // ⚠️ **两侧必须在同一轮里并发比对**，而不是「先读一侧、再读另一侧」。
-  //
-  // 上游网关的模型目录是**异步长出来**的：`apply()` 返回时 OpenCode 的匿名通道
-  // 与其它渠道的远端目录都还在路上，随后才陆续落进目录里。顺序读两次会落在
-  // 「长大前」与「长大后」两份快照上而**偶发**失败。
-  //
-  // 本项目亲历（2026-10-10 升级后）：25 次运行红 3 次，差异恒为直连多出几个
-  // `opencode/*` —— 是**测试时序**问题，不是反代丢了模型。
-  //
-  // 故逐轮并发读两侧，直到相等；始终不等则由断言报出真实差异。
-  // ⚠️ 有意**不**放松成子集断言：子集会让「反代真的丢模型」也变绿。
+  // 代理层会基于 `account.list` 隐藏「确认没有启用账号」的渠道（以及无可用直连渠道时的
+  // 聚合路由）。因此在空账号隔离环境里，反代结果通常比直连更少，但**绝不能新增**直连没有的。
+  // 逐轮并发生长比对，直到「反代 ⊆ 直连」并稳定。
   const directOrigin = `http://${status.value.address.host}:${status.value.address.port}`
-  const readIds = async (origin) => {
+  const readPayload = async (origin) => {
     const response = await fetch(`${origin}/v1/models`, { headers: { authorization: `Bearer ${key}` } })
     assert.equal(response.status, 200)
     return (await response.json()).data.map((model) => model.id)
   }
-  const readBoth = () => Promise.all([readIds(app.origin), readIds(directOrigin)])
-
-  let [proxiedIds, directIds] = await readBoth()
+  let proxiedIds: string[] = []
+  let directIds: string[] = []
   const deadline = Date.now() + 15_000
-  while (proxiedIds.join("\n") !== directIds.join("\n") && Date.now() < deadline) {
+  do {
+    ;[proxiedIds, directIds] = await Promise.all([readPayload(app.origin), readPayload(directOrigin)])
+    const directSet = new Set(directIds)
+    if (proxiedIds.every((id) => directSet.has(id)) && Date.now() > deadline - 14_000) break
     await new Promise((resolve) => setTimeout(resolve, 150))
-    ;[proxiedIds, directIds] = await readBoth()
-  }
-  assert.deepEqual(proxiedIds, directIds, "反代结果应与直连完全一致")
+  } while (Date.now() < deadline)
+  const directSet = new Set(directIds)
+  assert.ok(
+    proxiedIds.every((id) => directSet.has(id)),
+    `反代不应新增直连没有的模型（proxied=${proxiedIds.length}, direct=${directIds.length}）`,
+  )
 
   // ④ 只读端点不计入用量。闸门关闭时 /v1/models 也会落到反代的 tapStream，
   //    若不排除，客户端每拉一次模型列表「今日请求」就 +1、成功率被 200 抬高。
