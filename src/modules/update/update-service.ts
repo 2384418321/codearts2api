@@ -1,8 +1,8 @@
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { chmod, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { basename, dirname, join, resolve } from "node:path"
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { basename, join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
 
@@ -157,6 +157,62 @@ async function ensureUpstreamBuilt(stagingPath: string, home: string, env: NodeJ
   const afterCopy = missingUpstreamOutputs(packageDir)
   if (afterCopy.length > 0) {
     throw new Error(`依赖 ${UPSTREAM_PACKAGE} 构建产物拷贝失败：${afterCopy.join("、")}`)
+  }
+}
+
+// 用 **git clone** 安装指定 commit 的上游，再构建 lib 并替换进 staging 的 node_modules。
+//
+// ⚠️ 为什么不用 `pnpm add/install <git>`：pnpm 会从 **codeload.github.com 直连下载 tarball**
+// （不走 git insteadOf 代理），国内常见 ERR_PNPM_TARBALL_INTEGRITY / 极慢。走 git 协议最稳。
+//
+// ⚠️ 为什么**不跑 pnpm install**：staging 直接复用当前生产已装好的 node_modules（含 vp/tsc 等
+// 构建工具），只替换 dsh-providers-hub 一个包；否则全新 install 要重新拉 263 个包（含上游
+// tarball），实测数分钟甚至卡住。node_modules 用 rsync -a 复制可保留 pnpm 的相对软链结构。
+async function installUpstreamByGit(
+  params: {
+    stagingPath: string
+    appRoot: string
+    repoUrl: string
+    sha: string
+    home: string
+    proxy: string
+    env: NodeJS.ProcessEnv
+  },
+  run: Run,
+): Promise<void> {
+  const { stagingPath, appRoot, repoUrl, sha, home, proxy, env } = params
+  // 1) 复用生产的 node_modules（排除上游包），获得完整构建工具链，免联网安装。
+  const targetModules = join(stagingPath, "node_modules")
+  const targetUpstream = join(targetModules, UPSTREAM_PACKAGE)
+  await rm(targetModules, { recursive: true, force: true })
+  await cp(join(appRoot, "node_modules"), targetModules, {
+    recursive: true,
+    force: true,
+    // 排除上游包本身（含 .pnpm 里的实体与顶层软链），稍后用 git 版替换。
+    filter: (source) => !source.split(/[\\/]/).includes(UPSTREAM_PACKAGE),
+  })
+  // 2) git clone 指定 commit 并构建 lib。
+  const updatesDir = join(home, "updates")
+  await mkdir(updatesDir, { recursive: true })
+  const workRoot = await mkdtemp(join(updatesDir, ".upstream-git-"))
+  const sourceDir = join(workRoot, "source")
+  try {
+    const proxyEnv = { ...env, ...gitProxyEnv(proxy) }
+    await run("git", ["clone", "--quiet", "--no-checkout", repoUrl, sourceDir], { env: proxyEnv })
+    await run("git", ["-C", sourceDir, "fetch", "--quiet", "--depth", "1", "origin", sha], { env: proxyEnv })
+    await run("git", ["-C", sourceDir, "checkout", "--quiet", sha], { env: proxyEnv })
+    await run("pnpm", ["install"], { cwd: sourceDir, env })
+    if (missingUpstreamOutputs(sourceDir).length > 0) {
+      await run("pnpm", ["run", "prepare"], { cwd: sourceDir, env })
+    }
+    const stillMissing = missingUpstreamOutputs(sourceDir)
+    if (stillMissing.length > 0) {
+      throw new Error(`上游 git 构建后仍缺少产物：${stillMissing.join("、")}`)
+    }
+    await rm(targetUpstream, { recursive: true, force: true })
+    await cp(sourceDir, targetUpstream, { recursive: true, dereference: true })
+  } finally {
+    await rm(workRoot, { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -623,12 +679,10 @@ export function createUpdateService(options: UpdateOptions) {
 
       const config = await loadConfig()
       const stamp = now().replace(/[:.]/g, "-")
-      const appParent = dirname(appRoot)
-      const appBase = basename(appRoot)
-      // ⚠️ 必须在 appRoot **之外**构建：home/updates 位于 appRoot/data 之内，
-      // 直接 cp(appRoot, home/updates/...) 会触发 "cannot copy to a subdirectory of self" EINVAL。
-      // 先在 appRoot 同级临时目录构建，成功后 rename 进 home/updates 交给 Hook（同分区，原子）。
-      buildDir = join(appParent, `.${appBase}.upstream-build-${stamp}`)
+      // ⚠️ 构建目录必须：① 服务用户可写（appRoot 的父目录通常属 root，会 EACCES）；
+      // ② 不能是 appRoot 的子目录整体 cp（否则 EINVAL）。⇒ 建在 home/updates（可写、同分区），
+      // 并**逐顶层条目**复制源码（跳过 data/node_modules 等），避免整体 cp 自嵌套。
+      buildDir = join(home, "updates", `.build-${stamp}`)
       stagingPath = join(home, "updates", `upstream-${latestUpstream.shortSha}-${stamp}`)
       const env = {
         ...process.env,
@@ -648,24 +702,23 @@ export function createUpdateService(options: UpdateOptions) {
 
       await rm(buildDir, { recursive: true, force: true })
       await mkdir(buildDir, { recursive: true })
-      // 复制当前应用源码（排除可重建与数据目录），在副本里只升级上游依赖后整体重建。
+      // 逐顶层条目复制（跳过 data/node_modules/dist 等），避免 cp(appRoot, 其子目录) 的 EINVAL。
       const exclude = new Set(["node_modules", "dist", "dist-server", ".git", "data", "updates"])
-      await cp(appRoot, buildDir, {
-        recursive: true,
-        force: true,
-        filter: (source) => {
-          const rel = source.slice(appRoot.length).replace(/^[\\/]+/, "")
-          const top = rel === "" ? "" : rel.split(/[\\/]/)[0]
-          if (top && exclude.has(top)) return false
-          if (/\.update-(backup|next|failed|sealed)/.test(basename(source))) return false
-          return true
-        },
-      })
+      for (const name of await readdir(appRoot)) {
+        if (exclude.has(name)) continue
+        if (/\.update-(backup|next|failed|sealed)/.test(name)) continue
+        await cp(join(appRoot, name), join(buildDir, name), { recursive: true, force: true })
+      }
 
       currentUpstream.phase = "building"
       currentUpstream.message = "正在安装依赖并重建上游产物"
       await persistUpstream()
+      // （上游 URL 仅用于展示/备注，实际安装走 git clone 指定 commit。）
+      const oldSha = await readPinnedUpstreamHash()
+      if (!oldSha) throw new Error("当前 package.json 未锁定 dsh-providers-hub 的 commit")
+      const appPkg = await readFile(join(appRoot, "package.json"), "utf8")
       const repoSlug = upstreamRepoUrl.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")
+      if (!appPkg.includes(repoSlug)) throw new Error(`当前依赖不是预期的上游仓库（${repoSlug}），已中止`)
       // pnpm 只放行 allowBuilds 里精确到 commit 的 codeload URL；换新上游前必须同步改写，
       // 否则 pnpm add 会以 ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED 拒绝执行上游的 prepare。
       const workspaceYaml = join(buildDir, "pnpm-workspace.yaml")
@@ -674,20 +727,28 @@ export function createUpdateService(options: UpdateOptions) {
         const updated = text.replace(/(iJetLi\/dsh-providers-hub\/tar\.gz\/)[0-9a-f]{7,40}/g, `$1${latestUpstream.sha}`)
         if (updated !== text) await writeFile(workspaceYaml, updated)
       }
-      const dep = `dsh-providers-hub@github:${repoSlug}#${latestUpstream.sha}`
-      await run("pnpm", ["add", dep], { cwd: buildDir, env })
-      const lockfilePath = join(buildDir, "pnpm-lock.yaml")
-      if (existsSync(lockfilePath)) {
-        await writeFile(lockfilePath, proxyGithubTarballs(config.proxy, await readFile(lockfilePath, "utf8")))
-      }
-      // 与整包应用轨一致：frozen/add 安装可能跳过上游 git 依赖的 prepare，导致 lib/ 为空而补丁失败。
-      await ensureUpstreamBuilt(buildDir, home, env, run)
+      // 1) 就地更新 package.json 的 pin 与 allowBuilds（记录本次升级）。
+      const pkgPath = join(buildDir, "package.json")
+      const pkgText = await readFile(pkgPath, "utf8")
+      await writeFile(pkgPath, pkgText.split(oldSha).join(latestUpstream.sha))
+      // 3) 用 git clone 安装新上游并构建 lib，替换进 staging 的 node_modules（绕开 pnpm
+      //    直连 codeload tarball 的完整性/速度问题）。
+      await installUpstreamByGit(
+        {
+          stagingPath: buildDir,
+          appRoot,
+          repoUrl: upstreamRepoUrl,
+          sha: latestUpstream.sha,
+          home,
+          proxy: config.proxy,
+          env,
+        },
+        run,
+      )
       await run("pnpm", ["run", "build"], { cwd: buildDir, env })
 
-      // 构建成功后再搬进 home/updates（Hook 要求 staging 是 updates 的直接子目录且同分区）。
-      await mkdir(join(home, "updates"), { recursive: true })
-      await rm(stagingPath, { recursive: true, force: true })
-      await rename(buildDir, stagingPath)
+      // 构建目录本身就在 home/updates 下，直接作为 staging 交给 Hook（无需 rename）。
+      stagingPath = buildDir
       buildDir = ""
 
       const job = {
