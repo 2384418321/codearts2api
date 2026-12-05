@@ -28,6 +28,11 @@ import { createUpdateService } from "./modules/update/update-service.ts"
 import { createUpstreamKeyReader } from "./modules/gateway/gateway-key.service.ts"
 import { APP_VERSION } from "./generated/version.ts"
 import { resolvePort, resolveHost, resolveProxyGateway, resolveAdminAuth } from "./config/env.ts"
+import { hardenStdStreams } from "./core/logger.ts"
+
+// 最先执行：给 stdout/stderr 挂 error 监听器，磁盘写满（ENOSPC）/管道断（EPIPE）
+// 时日志写失败不再以「Unhandled 'error' event」让整个服务崩溃循环。见 core/logger.ts。
+hardenStdStreams()
 
 const host = await createHost()
 const port = resolvePort()
