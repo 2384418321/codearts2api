@@ -15,15 +15,9 @@ const lib = readFileSync(
 )
 
 test("占位收口使用三态凭据判据（loginCredentialLanded）而非 resolve 直判", () => {
-  assert.ok(
-    lib.includes("sweepAbandonedPlaceholderLogins"),
-    "缺少占位收口函数（补丁未应用？）",
-  )
+  assert.ok(lib.includes("sweepAbandonedPlaceholderLogins"), "缺少占位收口函数（补丁未应用？）")
   // 必须调用上游三态判定
-  assert.ok(
-    /loginCredentialLanded\s*\(/.test(lib),
-    "占位收口必须复用 loginCredentialLanded 三态判据",
-  )
+  assert.ok(/loginCredentialLanded\s*\(/.test(lib), "占位收口必须复用 loginCredentialLanded 三态判据")
   // 仅 non-'no' 保留（unknown 绝不删）
   assert.ok(
     /landed\s*!==\s*["']no["']/.test(lib) || /landed\s*===\s*["']no["']/.test(lib),
@@ -32,9 +26,6 @@ test("占位收口使用三态凭据判据（loginCredentialLanded）而非 reso
 })
 
 test("占位收口保留在途登录保护（浏览器 inFlight / OfficeAce pending）", () => {
-  assert.ok(
-    lib.includes("magicrewBrowserLoginInFlight.has(entry.id)"),
-    "必须跳过正在进行的浏览器登录",
-  )
+  assert.ok(lib.includes("magicrewBrowserLoginInFlight.has(entry.id)"), "必须跳过正在进行的浏览器登录")
   assert.ok(lib.includes("pendingOfficeAceState.has(entry.id)"), "必须跳过 OfficeAce 在途登录")
 })

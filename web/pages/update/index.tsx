@@ -303,7 +303,11 @@ export default function UpdatePage() {
                   disabled={!upstream?.upstreamUpdateAvailable || !state.sourceUpdateSupported || upstreamWorking}
                   onClick={() => {
                     if (!upstream?.latestUpstream) return
-                    if (!window.confirm(`确认把上游更新到 ${upstream.latestUpstream.shortSha}？服务将在更新期间短暂重启。`))
+                    if (
+                      !window.confirm(
+                        `确认把上游更新到 ${upstream.latestUpstream.shortSha}？服务将在更新期间短暂重启。`,
+                      )
+                    )
                       return
                     setTrackingUpstream(true)
                     void runUpstream("apply", applyUpstream)
@@ -356,7 +360,8 @@ export default function UpdatePage() {
               <article className={styles.card}>
                 <h2>应用更新（跟随 fork 分支 HEAD）</h2>
                 <p className={`c2a-hint ${styles.hint}`}>
-                  更新会在独立目录 clone 你 fork 的指定分支、安装依赖并构建，成功后由部署 Hook 切换版本并重启；失败自动回滚。
+                  更新会在独立目录 clone 你 fork 的指定分支、安装依赖并构建，成功后由部署 Hook
+                  切换版本并重启；失败自动回滚。
                 </p>
                 <form
                   onSubmit={(event) => {
@@ -385,7 +390,9 @@ export default function UpdatePage() {
                   disabled={!state.updateAvailable || !state.sourceUpdateSupported || working}
                   onClick={() => {
                     if (!latestApp) return
-                    if (!window.confirm(`确认更新到 ${state.appBranch}@${latestApp.shortSha}？服务将在更新期间短暂重启。`))
+                    if (
+                      !window.confirm(`确认更新到 ${state.appBranch}@${latestApp.shortSha}？服务将在更新期间短暂重启。`)
+                    )
                       return
                     setTrackingApply(true)
                     void run("apply", applyUpdate)
