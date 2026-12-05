@@ -3,11 +3,6 @@ import { AGGREGATE_PROVIDERS, JET_HUB_PATH, rpcEnvelope } from "../../core/upstr
 
 const TARGET_TTL_MS = 5_000
 
-// 模型可见性 RPC 结果短缓存：客户端轮询 /v1/models 时避免每次都对上游发一次 RPC。
-// 只缓存成功结果（失败/空返回不缓存，下次重试）；按 providers 集合做键，5s 后过期。
-const VISIBILITY_TTL_MS = 5_000
-let visibilityCache: { key: string; at: number; value: Map<string, boolean> } | null = null
-
 /** 读网关状态；失败返回 null。 */
 export async function readGatewayState(host: any) {
   try {
@@ -51,10 +46,6 @@ export function providerIds(host: any) {
 export async function readModelVisibility(host: any, providers: string[]) {
   const ids = [...new Set(providers.filter((id) => typeof id === "string" && id !== ""))]
   if (ids.length === 0) return null
-  const key = [...ids].sort().join(",")
-  if (visibilityCache && visibilityCache.key === key && Date.now() - visibilityCache.at < VISIBILITY_TTL_MS) {
-    return visibilityCache.value
-  }
   try {
     const route = host.routes.get(JET_HUB_PATH)
     if (route === undefined) return null
@@ -73,8 +64,6 @@ export async function readModelVisibility(host: any, providers: string[]) {
       if (typeof entry?.provider !== "string" || typeof entry?.visible !== "boolean") return null
       result.set(entry.provider, entry.visible)
     }
-    // 仅缓存成功结果（失败在上面的分支已 return null，不进缓存）。
-    visibilityCache = { key, at: Date.now(), value: result }
     return result
   } catch {
     return null
