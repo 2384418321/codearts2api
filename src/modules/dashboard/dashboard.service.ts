@@ -111,61 +111,64 @@ export function createDashboard(deps: DashboardOptions) {
   function accountsOf(state) {
     const raw = state && state.accounts
     const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? Object.values(raw) : []
-    return list.map((a) => {
-      const expiresAt = normalizeExpiry(a.expiresAt)
-      const nowMs = Date.now()
-      const msLeft = expiresAt === undefined ? undefined : expiresAt - nowMs
-      /* 天数是「向下取整」的粗粒度，不到 24 小时一律显示 0 天，红点 + 「0 天」
+    // 上游数组可能含 null/非对象条目：先过滤，避免整页 500。
+    return list
+      .filter((a) => a && typeof a === "object")
+      .map((a) => {
+        const expiresAt = normalizeExpiry(a.expiresAt)
+        const nowMs = Date.now()
+        const msLeft = expiresAt === undefined ? undefined : expiresAt - nowMs
+        /* 天数是「向下取整」的粗粒度，不到 24 小时一律显示 0 天，红点 + 「0 天」
          看不出是「1 小时后过期」还是「已经过期」。2026-11-02 实测 codearts 只剩
          1.13 小时、minimax 只剩 16.7 分钟，面板都显示「0 天」。小于 2 天时改成
          显示小时/分钟，让人能判断「要不要现在处理续期」。 */
-      const daysLeft = msLeft === undefined ? undefined : Math.floor(msLeft / 86400000)
-      let expiryText
-      if (msLeft === undefined) expiryText = undefined
-      else if (msLeft <= 0) expiryText = "已过期"
-      else if (msLeft < 2 * 86400000) {
-        const hours = Math.floor(msLeft / 3600000)
-        if (hours >= 1) expiryText = hours + " 小时"
-        else expiryText = Math.max(1, Math.floor(msLeft / 60000)) + " 分钟"
-      } else expiryText = daysLeft + " 天"
-      /* modelRateLimits 是 { modelId: 重置时间戳(ms) }，而**上游从不清理过期键**
+        const daysLeft = msLeft === undefined ? undefined : Math.floor(msLeft / 86400000)
+        let expiryText
+        if (msLeft === undefined) expiryText = undefined
+        else if (msLeft <= 0) expiryText = "已过期"
+        else if (msLeft < 2 * 86400000) {
+          const hours = Math.floor(msLeft / 3600000)
+          if (hours >= 1) expiryText = hours + " 小时"
+          else expiryText = Math.max(1, Math.floor(msLeft / 60000)) + " 分钟"
+        } else expiryText = daysLeft + " 天"
+        /* modelRateLimits 是 { modelId: 重置时间戳(ms) }，而**上游从不清理过期键**
          （实测 trae-9cc67abb 只剩 kimi-k3.1-pro=1793311127621 已过期、qodercn 残留
          7 条里只有 1 条还在有效期内）。按 Object.keys().length 直接计数会把过期
          残留算成「N 模型限流」，面板就会长期挂着一条假的告警 —— 用户 2026-11-02
          报「显示 1 模型限流」，实际当下是正常的。所以必须先按 now 过滤。 */
-      const rl = a.modelRateLimits
-      const now = Date.now()
-      const rlItems =
-        rl && typeof rl === "object"
-          ? Object.keys(rl)
-              .map((model) => ({ model, until: Number(rl[model]) }))
-              .filter((x) => Number.isFinite(x.until) && x.until > now)
-          : []
-      const rateLimited = rlItems.length
-      const rateLimitedModels = rlItems
-        .sort((x, y) => x.until - y.until)
-        .map(
-          (x) =>
-            x.model +
-            " · 到 " +
-            new Date(x.until).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
-        )
-        .join("、")
-      return {
-        id: a.id,
-        provider: a.provider,
-        nickname: a.nickname,
-        enabled: a.enabled !== false,
-        refreshable: a.refreshable === true,
-        createdAt: a.createdAt,
-        expiresAt,
-        daysLeft,
-        expiryText,
-        credential: a.credentialRef ? "已配置" : "未配置",
-        rateLimited,
-        rateLimitedModels,
-      }
-    })
+        const rl = a.modelRateLimits
+        const now = Date.now()
+        const rlItems =
+          rl && typeof rl === "object"
+            ? Object.keys(rl)
+                .map((model) => ({ model, until: Number(rl[model]) }))
+                .filter((x) => Number.isFinite(x.until) && x.until > now)
+            : []
+        const rateLimited = rlItems.length
+        const rateLimitedModels = rlItems
+          .sort((x, y) => x.until - y.until)
+          .map(
+            (x) =>
+              x.model +
+              " · 到 " +
+              new Date(x.until).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
+          )
+          .join("、")
+        return {
+          id: a.id,
+          provider: a.provider,
+          nickname: a.nickname,
+          enabled: a.enabled !== false,
+          refreshable: a.refreshable === true,
+          createdAt: a.createdAt,
+          expiresAt,
+          daysLeft,
+          expiryText,
+          credential: a.credentialRef ? "已配置" : "未配置",
+          rateLimited,
+          rateLimitedModels,
+        }
+      })
   }
 
   async function collectUsage(today) {

@@ -17,43 +17,45 @@ export class ModelsError extends AppError {
 function summarize(models: any[], accounts: any[], now: number) {
   const list = Array.isArray(accounts) ? accounts : []
   const enabled = list.filter((a) => a.enabled !== false)
-  return (Array.isArray(models) ? models : []).map((m) => {
-    const id = String(m.id)
-    const limits: { accountId: string; resetAt: number }[] = []
-    for (const acc of enabled) {
-      const raw = acc.modelRateLimits
-      if (raw === null || typeof raw !== "object") continue
-      const at = raw[id]
-      if (typeof at === "number" && Number.isFinite(at) && at > now)
-        limits.push({ accountId: String(acc.id), resetAt: at })
-    }
-    const limitedAccounts = limits.length
-    const usableAccounts = Math.max(0, enabled.length - limitedAccounts)
-    const nextResetAt = limits.length > 0 ? Math.min(...limits.map((l) => l.resetAt)) : null
-    let state: string
-    if (m.dead === true) state = "dead"
-    else if (m.disabled === true) state = "off"
-    else if (enabled.length === 0) state = "ok"
-    else if (usableAccounts > 0) state = limitedAccounts > 0 ? "partial" : "ok"
-    else state = "limited"
-    return {
-      id,
-      name: String(m.name ?? m.id),
-      // ⚠️ 模型说明**照实透传**：会员 / 订阅专用模型的限制原因由上游写在这里
-      //    （例如「该模型仅限有效订阅用户使用」），面板据此标注「会员专享」。
-      //    `model.list` 不透出 `accessible` / `subscriptionPriority`，说明文字是
-      //    目前唯一能拿到限制原因的字段。
-      ...(typeof m.description === "string" && m.description.trim() ? { description: m.description } : {}),
-      disabled: m.disabled === true,
-      dead: m.dead === true,
-      isFree: m.isFree === true || m.free === true,
-      state,
-      limitedAccounts,
-      usableAccounts,
-      enabledAccounts: enabled.length,
-      nextResetAt,
-    }
-  })
+  return (Array.isArray(models) ? models : [])
+    .filter((m) => m && typeof m === "object")
+    .map((m) => {
+      const id = String(m.id)
+      const limits: { accountId: string; resetAt: number }[] = []
+      for (const acc of enabled) {
+        const raw = acc.modelRateLimits
+        if (raw === null || typeof raw !== "object") continue
+        const at = raw[id]
+        if (typeof at === "number" && Number.isFinite(at) && at > now)
+          limits.push({ accountId: String(acc.id), resetAt: at })
+      }
+      const limitedAccounts = limits.length
+      const usableAccounts = Math.max(0, enabled.length - limitedAccounts)
+      const nextResetAt = limits.length > 0 ? Math.min(...limits.map((l) => l.resetAt)) : null
+      let state: string
+      if (m.dead === true) state = "dead"
+      else if (m.disabled === true) state = "off"
+      else if (enabled.length === 0) state = "ok"
+      else if (usableAccounts > 0) state = limitedAccounts > 0 ? "partial" : "ok"
+      else state = "limited"
+      return {
+        id,
+        name: String(m.name ?? m.id),
+        // ⚠️ 模型说明**照实透传**：会员 / 订阅专用模型的限制原因由上游写在这里
+        //    （例如「该模型仅限有效订阅用户使用」），面板据此标注「会员专享」。
+        //    `model.list` 不透出 `accessible` / `subscriptionPriority`，说明文字是
+        //    目前唯一能拿到限制原因的字段。
+        ...(typeof m.description === "string" && m.description.trim() ? { description: m.description } : {}),
+        disabled: m.disabled === true,
+        dead: m.dead === true,
+        isFree: m.isFree === true || m.free === true,
+        state,
+        limitedAccounts,
+        usableAccounts,
+        enabledAccounts: enabled.length,
+        nextResetAt,
+      }
+    })
 }
 
 function summarizeCounts(rows: any[]) {
