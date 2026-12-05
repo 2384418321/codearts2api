@@ -659,7 +659,13 @@ export function createRaccoonProxyPoolService(options: RaccoonProxyPoolOptions):
       proxies: config.proxies.map((p) => ({ ...p })),
       accountBindings: { ...config.accountBindings },
     }
-    writeChain = writeChain.then(() => writeJsonAtomic(file, snapshot))
+    writeChain = writeChain
+      .then(() => writeJsonAtomic(file, snapshot))
+      .catch((err) => {
+        // 写盘失败（如 ENOSPC）不能毒化后续写链，更不能冒泡成未处理 rejection 让进程崩溃：
+        // 只记录告警，保持 writeChain 为 resolved 以便下一次写入继续。
+        options.logger?.warn?.(`[raccoon-proxy] 写入代理池配置失败：${errorMessage(err)}`)
+      })
     await writeChain
   }
 
