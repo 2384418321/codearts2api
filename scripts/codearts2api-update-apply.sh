@@ -30,7 +30,12 @@ NODE_BIN=${CODEARTS2API_NODE_BIN:-node}
 
 if [[ ${CODEARTS2API_UPDATE_SCOPE:-0} != 1 && ${CODEARTS2API_SKIP_SCOPE:-0} != 1 ]]; then
   SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
-  exec systemd-run --scope --unit="codearts2api-update-$$" \
+  # ⚠️ 必须用**独立 transient 单元**（systemd-run 默认 service 类型 = 独立 cgroup），不能用
+  # `--scope`（--scope 仍在调用者同一 cgroup 内）。本 hook 会自行 `systemctl stop $SERVICE` 来
+  # 切换版本；若和被测服务同处一个 cgroup，停服时（KillMode=mixed）会把 hook 自己一并杀掉，
+  # 于是「换上坏版本后没机会跑 wait_healthy/rollback」——真实事故根因。改独立单元后，停服
+  # 只影响被测服务，hook 继续完成健康检查与失败回滚。--collect 让失败单元自动回收。
+  exec systemd-run --collect --wait --unit="codearts2api-update-$$" \
     --setenv=CODEARTS2API_UPDATE_SCOPE=1 "$SCRIPT_PATH"
 fi
 
