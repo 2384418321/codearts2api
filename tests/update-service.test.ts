@@ -538,4 +538,47 @@ describe("update service", () => {
     expect(state.phase).toBe("failed")
     expect(state.error).toContain("build failed")
   })
+
+  // ── 上游轨：中断后按 package.json pin 核对真实结果 ──
+  // 事故复盘：applyUpstream 把切换交给独立 hook 后，自身进程会随 systemctl stop 被杀，
+  // 无法再写最终状态，持久化 phase 会停在 applying。此时必须按 pin 判定真实成败。
+
+  const UPSTREAM_TARGET = "c11dd0301fab7be704629c67736bf232bccb0e06"
+  const UPSTREAM_OLD = "7ef8ef567ec83673ffcd9971e0c90b4026643d8f"
+
+  async function seedUpstreamInterrupted(appRoot: string, home: string, pinnedSha: string) {
+    await writeFile(
+      join(appRoot, "package.json"),
+      JSON.stringify({ dependencies: { "dsh-providers-hub": `github:iJetLi/dsh-providers-hub#${pinnedSha}` } }),
+    )
+    await writeFile(
+      join(home, "update-state-upstream.json"),
+      JSON.stringify({
+        phase: "applying",
+        currentUpstream: UPSTREAM_OLD,
+        latestUpstream: { sha: UPSTREAM_TARGET, shortSha: UPSTREAM_TARGET.slice(0, 12) },
+        upstreamUpdateAvailable: true,
+        sourceUpdateSupported: true,
+      }),
+    )
+  }
+
+  test("上游更新中断但 pin 已落地时判成功（切换其实已完成，避免误标失败）", async () => {
+    const { appRoot, home } = await fixture()
+    await seedUpstreamInterrupted(appRoot, home, UPSTREAM_TARGET)
+    const service = createUpdateService({ appRoot, home, currentVersion: "0.1.69" })
+    const state = await service.statusUpstream()
+    expect(state.phase).toBe("success")
+    expect(state.currentUpstream).toBe(UPSTREAM_TARGET)
+    expect(state.error).toBeUndefined()
+  })
+
+  test("上游更新中断且 pin 未落地时判失败（hook 未完成切换或已回滚）", async () => {
+    const { appRoot, home } = await fixture()
+    await seedUpstreamInterrupted(appRoot, home, UPSTREAM_OLD)
+    const service = createUpdateService({ appRoot, home, currentVersion: "0.1.69" })
+    const state = await service.statusUpstream()
+    expect(state.phase).toBe("failed")
+    expect(state.error).toContain("上次上游更新中断")
+  })
 })
