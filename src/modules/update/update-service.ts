@@ -1,7 +1,7 @@
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
@@ -209,8 +209,35 @@ async function installUpstreamByGit(
     if (stillMissing.length > 0) {
       throw new Error(`上游 git 构建后仍缺少产物：${stillMissing.join("、")}`)
     }
-    await rm(targetUpstream, { recursive: true, force: true })
-    await cp(sourceDir, targetUpstream, { recursive: true, dereference: true })
+    // ⚠️ 关键：不能把 sourceDir 整包（含其在隔离环境里 pnpm install 出的**嵌套 node_modules**）
+    // 直接覆盖进 staging。@deepseek-ai/dsh-* 是 **peer 依赖**，由 app 级 .pnpm 提供；隔离安装出来的
+    // 嵌套 dsh-llm 缺少 app 级才有的 peer（如 dsh-typert-protocol），覆盖后会 ERR_MODULE_NOT_FOUND
+    // 让服务崩溃循环（真实事故复盘）。
+    // 正确做法：定位 pnpm 已解析好的上游实体目录（.pnpm/dsh-providers-hub@.../node_modules/dsh-providers-hub），
+    // **只回填构建产物与包元数据**（lib / package.json / client / locale 等），保留 pnpm 的 peer 解析结构。
+    const pnpmStore = join(targetModules, ".pnpm")
+    const storeEntries = await readdir(pnpmStore, { withFileTypes: true }).catch(() => [])
+    const pkgEntry = storeEntries.find((entry) => entry.isDirectory() && entry.name.startsWith(`${UPSTREAM_PACKAGE}@`))
+    if (!pkgEntry) throw new Error("staging 中找不到 pnpm 上游实体目录，无法回填构建产物")
+    const realPkg = join(pnpmStore, pkgEntry.name, "node_modules", UPSTREAM_PACKAGE)
+    await mkdir(realPkg, { recursive: true })
+    const keepFromSource = new Set(["node_modules", ".git"])
+    for (const name of await readdir(sourceDir)) {
+      if (keepFromSource.has(name)) continue
+      await rm(join(realPkg, name), { recursive: true, force: true })
+      await cp(join(sourceDir, name), join(realPkg, name), { recursive: true, dereference: true })
+    }
+    // 重建顶层软链（相对路径：随整个 buildDir 一起被搬到运行目录后依然有效）。
+    await rm(targetUpstream, { recursive: true, force: true }).catch(() => {})
+    const relLink = join(".pnpm", pkgEntry.name, "node_modules", UPSTREAM_PACKAGE)
+    try {
+      await symlink(relLink, targetUpstream, "dir")
+    } catch {
+      // 软链不可用（权限/平台）→ 退化为仅含文件的真实目录（不含 node_modules，peer 仍由上层 .pnpm 解析）。
+      await cp(realPkg, targetUpstream, { recursive: true, dereference: true })
+    }
+    const afterFill = missingUpstreamOutputs(realPkg)
+    if (afterFill.length > 0) throw new Error(`上游产物回填失败，缺少：${afterFill.join("、")}`)
   } finally {
     await rm(workRoot, { recursive: true, force: true }).catch(() => {})
   }
@@ -433,9 +460,7 @@ export function createUpdateService(options: UpdateOptions) {
         currentAppCommit: installed,
         updateAvailable,
         checkedAt: now(),
-        message: updateAvailable
-          ? `fork 分支有新提交 ${latestApp.shortSha}`
-          : `已是最新（${latestApp.shortSha}）`,
+        message: updateAvailable ? `fork 分支有新提交 ${latestApp.shortSha}` : `已是最新（${latestApp.shortSha}）`,
       }
     } catch (error) {
       current = {
@@ -624,7 +649,13 @@ export function createUpdateService(options: UpdateOptions) {
     try {
       await statusUpstream()
       const config = await loadConfig()
-      currentUpstream = { ...currentUpstream, phase: "checking", proxy: config.proxy, error: undefined, message: undefined }
+      currentUpstream = {
+        ...currentUpstream,
+        phase: "checking",
+        proxy: config.proxy,
+        error: undefined,
+        message: undefined,
+      }
       await persistUpstream()
       try {
         const pinned = await readPinnedUpstreamHash()
