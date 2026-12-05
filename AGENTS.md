@@ -185,9 +185,18 @@ GitHub API、仓库克隆和上游 Git 依赖；只接受稳定版 Release。页
 
 - 根配置固定 `appRoot`、`home`、服务名和本机健康检查地址，用户可写的 job 必须逐项匹配；
 - 暂存目录必须位于 `<home>/updates`，构建产物与顶层符号链接会被校验；
-- 先进入独立 systemd scope，再停止服务；`<appRoot>/data` 随新目录保留；
+- 以**独立 transient 单元**（`systemd-run --collect --wait`，独立 cgroup）运行，*再*停止被测服务；
+  这样停服（`KillMode=mixed`）只影响服务本身，不会把 Hook 一并杀掉，Hook 才来得及完成健康检查与失败回滚。
+  早期误用 `--scope`（与服务同 cgroup），停服时 Hook 被连杀 → 坏版本被换上却无法回滚，是真实线上事故根因；
+  `<appRoot>/data` 随新目录保留；
 - 新目录健康检查失败时恢复备份目录与数据，并再次重启旧版本；
 - sudoers **只能授权 Hook 文件本身**，不能授权 `systemctl`、`bash` 或通配 root 命令。
+- **运维加固（防 ENOSPC / 可回滚）**：① append 日志 `out.log`/`err.log`（systemd `append`）**不会自轮转**，
+  用 `sudo bash scripts/setup-logrotate.sh [日志目录]` 配置 logrotate（`copytruncate`，保留 14 份）；
+  ② 定期清理 `<appRoot>.deploy-backup-*` / `.update-backup-*` / `data/updates/*` 等历史构建与备份目录——
+  磁盘写满（ENOSPC）曾导致日志写盘抛未捕获 `'error'` 使服务崩溃循环；进程内已由 `hardenStdStreams()`
+  兜底（写失败不再崩溃，但会丢日志）；③ 上游更新用 git clone + 只回填 `lib` 到 pnpm 实体目录，
+  **绝不可**把隔离安装出的嵌套 `node_modules` 覆盖进 `dsh-providers-hub`（会破坏 peer 解析致崩溃）。
 
 ### 从 DSH 或旧版本迁移账号
 
