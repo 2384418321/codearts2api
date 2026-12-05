@@ -620,6 +620,26 @@ export function createUpdateService(options: UpdateOptions) {
     if (!ignoreOwnLock && (await taskLockActive())) return
     const persisted = await readJson(upstreamStateFile)
     if (!persisted || !busyPhases.includes(persisted.phase)) return
+    // 中断后**核对真实结果**：applyUpstream 在交给 hook 切换版本后会因 `systemctl stop`
+    // （停掉的是它自己所在的进程）而无法再写最终状态，于是持久化的 phase 会停在 applying。
+    // 若 package.json 的 pin 已等于本次目标 sha，说明切换其实已成功 —— 应判成功，而不是
+    // 误报「中断失败」。只有 pin 没到位才判失败（此时 hook 大概率已回滚到旧版本）。
+    const pinned = await readPinnedUpstreamHash()
+    const target = persisted.latestUpstream?.sha
+    if (pinned && target && pinned === target) {
+      currentUpstream = {
+        ...currentUpstream,
+        ...persisted,
+        phase: "success",
+        currentUpstream: pinned,
+        upstreamUpdateAvailable: false,
+        error: undefined,
+        message: `已更新上游到 ${persisted.latestUpstream?.shortSha ?? pinned.slice(0, 12)}`,
+        updatedAt: now(),
+      }
+      await writeJsonAtomic(upstreamStateFile, currentUpstream)
+      return
+    }
     currentUpstream = {
       ...currentUpstream,
       ...persisted,
