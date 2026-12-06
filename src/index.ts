@@ -25,6 +25,7 @@ import { createHost } from "./host/host.ts"
 import { createHttpServer } from "./server.ts"
 import { createCallerGate } from "./modules/caller-gate/caller-gate.service.ts"
 import { createUpdateService } from "./modules/update/update-service.ts"
+import { createExpiryGuard } from "./modules/expiry-guard/expiry-guard.service.ts"
 import { createUpstreamKeyReader } from "./modules/gateway/gateway-key.service.ts"
 import { APP_VERSION } from "./generated/version.ts"
 import { resolvePort, resolveHost, resolveProxyGateway, resolveAdminAuth } from "./config/env.ts"
@@ -64,7 +65,11 @@ const updateService = createUpdateService({
   healthUrl: `http://127.0.0.1:${port}/healthz`,
 })
 
-const server = await createHttpServer(host, { logger: console, proxyGateway, adminAuth, callerGate, updateService })
+// 凭证到期守护：过期且不可续期的账号自动停用（避免选到死号），临期账号提醒重登。
+const expiryGuard = createExpiryGuard({ host, logger: console })
+
+const server = await createHttpServer(host, { logger: console, proxyGateway, adminAuth, callerGate, updateService, expiryGuard })
+expiryGuard.start()
 await new Promise((resolve, reject) => {
   server.once("error", reject)
   server.once("listening", resolve)
@@ -90,6 +95,7 @@ async function shutdown(signal) {
   if (shuttingDown) return
   shuttingDown = true
   console.log(`[codearts2api] 收到 ${signal}，正在关闭…`)
+  expiryGuard.stop()
   // 兜底强制退出：插件清理里可能有等待网络的部分（如 captcha 子进程回收），
   // 不能让它无限期吊住进程。仍在飞行的请求由 closeAllConnections 收掉。
   const force = setTimeout(() => {

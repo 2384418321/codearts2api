@@ -79,7 +79,7 @@ function errorMessage(error: unknown): string {
   return text || "积分查询失败"
 }
 
-function buildRowFromCache(entry: CachedAccountCredit): any {
+function buildRowFromCache(entry: CachedAccountCredit, ttlMs?: number): any {
   const row: any = {
     accountId: entry.accountId,
     nickname: entry.nickname,
@@ -87,7 +87,14 @@ function buildRowFromCache(entry: CachedAccountCredit): any {
     ...(entry.extra !== undefined ? { extra: entry.extra } : {}),
     cachedAt: entry.fetchedAt,
   }
-  if (entry.lastError) {
+  // 缓存仍新鲜（未超 TTL）时，上一次**瞬时**查询失败不应对外标「积分查询失败」：
+  // 数据仍是当前值，报错只会误导（如 Raccoon 每日额度用尽后的瞬时限流）。
+  // 但 HTTP 502 保留报错：它驱动账号自动停用，需要让用户可见。
+  const stale =
+    ttlMs === undefined ||
+    !(entry.fetchedAt > 0 && Date.now() - entry.fetchedAt < ttlMs) ||
+    isHttp502Error(entry.lastError)
+  if (entry.lastError && stale) {
     row.staleError = entry.lastError
     row.fromStaleCache = true
   }
@@ -174,7 +181,7 @@ export function createCreditsCacheService(options: CreditsCacheOptions): Credits
     const all = Object.values(entry.accounts)
     const filtered = requestedIds ? all.filter((acc) => requestedIds.includes(acc.accountId)) : all
     return {
-      accounts: filtered.map(buildRowFromCache),
+      accounts: filtered.map((entry) => buildRowFromCache(entry, ttlMs)),
       ...(entry.windowDays !== undefined ? { windowDays: entry.windowDays } : {}),
       ...(entry.imminentDays !== undefined ? { imminentDays: entry.imminentDays } : {}),
       ...(entry.locked !== undefined ? { locked: entry.locked } : {}),
@@ -259,6 +266,8 @@ export function createCreditsCacheService(options: CreditsCacheOptions): Credits
             prev.lastAttemptAt = ts
             prev.lastError = errText
             if (typeof rawRow.nickname === "string" && rawRow.nickname) prev.nickname = rawRow.nickname
+            // 缓存仍新鲜且非 502：瞬时失败不对外报错（数据仍当前），避免「每日额度用尽后立刻积分查询失败」。
+            const prevFresh = prev.fetchedAt > 0 && ts - prev.fetchedAt < ttlMs && !isHttp502Error(errText)
             const fallbackRow: any = {
               ...rawRow,
               balance: prev.balance,
@@ -267,9 +276,8 @@ export function createCreditsCacheService(options: CreditsCacheOptions): Credits
                 : prev.extra !== undefined
                   ? { extra: prev.extra }
                   : {}),
-              staleError: errText,
+              ...(prevFresh ? {} : { staleError: errText, fromStaleCache: true }),
               cachedAt: prev.fetchedAt,
-              fromStaleCache: true,
             }
             delete fallbackRow.error
             return fallbackRow
@@ -321,7 +329,7 @@ export function createCreditsCacheService(options: CreditsCacheOptions): Credits
           providerEntry.lastAttemptAt = ts
           await save()
           return {
-            accounts: matched.map(buildRowFromCache),
+            accounts: matched.map((entry) => buildRowFromCache(entry, ttlMs)),
             ...(providerEntry.windowDays !== undefined ? { windowDays: providerEntry.windowDays } : {}),
             ...(providerEntry.imminentDays !== undefined ? { imminentDays: providerEntry.imminentDays } : {}),
             ...(providerEntry.locked !== undefined ? { locked: providerEntry.locked } : {}),

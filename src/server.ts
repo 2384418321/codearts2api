@@ -287,6 +287,12 @@ export async function createHttpServer(host, options: any = {}) {
   adminApi.use("/models/api", adminGuard, modelsAdmin.router)
   adminApi.use("/oauth-relay", adminGuard, oauthRelay.replayRouter)
   if (updateAdmin) adminApi.use("/update/api", adminGuard, updateAdmin.router)
+  // 凭证到期守护：暴露「已过期/即将过期且不可续期」清单，供面板提示重登。
+  if (options.expiryGuard) {
+    adminApi.get("/expiry-guard/api/status", adminGuard, (_request: any, response: any) => {
+      sendAdminJson(response, 200, { entries: options.expiryGuard.list() })
+    })
+  }
   // nginx auth_request 探针：仅已登录管理会话返回 200，用于保护 /admin/login-view/（noVNC）。
   adminApi.get("/login-view-auth", adminGuard, (_request, response) => {
     response.sendStatus(200)
