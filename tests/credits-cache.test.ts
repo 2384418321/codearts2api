@@ -263,3 +263,30 @@ test("Raccoon 余额节流：结构不完整的 200 响应不缓存为成功", a
   assert.equal(hits, 2)
   assert.equal((await recovered.json()).data.available_points, 123)
 })
+
+test("积分缓存：新鲜缓存+非502瞬时失败不报 staleError；超 TTL 才报", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "c2a-credits-fresh-"))
+  t.onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  let clock = 10_000
+  let mode: "ok" | "transient" = "ok"
+  const cache = createCreditsCacheService({ home, ttlMs: 60_000, now: () => clock })
+  const fetchUpstream = async () => {
+    if (mode === "transient") {
+      return { accounts: [{ accountId: "acc-1", nickname: "号1", balance: null, error: "429 Too Many Requests" }] }
+    }
+    return { accounts: [{ accountId: "acc-1", nickname: "号1", balance: sampleBalance(3000) }] }
+  }
+  await cache.query({ provider: "raccoon" }, fetchUpstream)
+  // TTL 内瞬时失败：回退缓存但不应标 staleError（数据仍当前）
+  mode = "transient"
+  clock += 1_000
+  const fresh = await cache.query({ provider: "raccoon" }, fetchUpstream)
+  const rowFresh = fresh.accounts.find((a: any) => a.accountId === "acc-1")
+  assert.equal(rowFresh.balance.total, 3000)
+  assert.equal(rowFresh.staleError, undefined)
+  // 超 TTL 后仍失败：缓存已旧，应标 staleError
+  clock += 60_000 + 1
+  const stale = await cache.query({ provider: "raccoon" }, fetchUpstream)
+  const rowStale = stale.accounts.find((a: any) => a.accountId === "acc-1")
+  assert.equal(rowStale.staleError, "429 Too Many Requests")
+})
