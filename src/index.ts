@@ -26,6 +26,7 @@ import { createHttpServer } from "./server.ts"
 import { createCallerGate } from "./modules/caller-gate/caller-gate.service.ts"
 import { createUpdateService } from "./modules/update/update-service.ts"
 import { createExpiryGuard } from "./modules/expiry-guard/expiry-guard.service.ts"
+import { createDailyClaim } from "./modules/daily-claim/daily-claim.service.ts"
 import { createUpstreamKeyReader } from "./modules/gateway/gateway-key.service.ts"
 import { APP_VERSION } from "./generated/version.ts"
 import { resolvePort, resolveHost, resolveProxyGateway, resolveAdminAuth } from "./config/env.ts"
@@ -68,8 +69,21 @@ const updateService = createUpdateService({
 // 凭证到期守护：过期且不可续期的账号自动停用（避免选到死号），临期账号提醒重登。
 const expiryGuard = createExpiryGuard({ host, logger: console })
 
-const server = await createHttpServer(host, { logger: console, proxyGateway, adminAuth, callerGate, updateService, expiryGuard })
+// 零点抢领：部分渠道的每日额度「先到先得」，而上游自动签到只有全局两个时段（11:00/21:00），
+// 会被人工/其它部署抢先领走。这里在本地零点后几分钟内为白名单渠道各领一次。
+const dailyClaim = createDailyClaim({ host, home: host.home, logger: console })
+
+const server = await createHttpServer(host, {
+  logger: console,
+  proxyGateway,
+  adminAuth,
+  callerGate,
+  updateService,
+  expiryGuard,
+  dailyClaim,
+})
 expiryGuard.start()
+dailyClaim.start()
 await new Promise((resolve, reject) => {
   server.once("error", reject)
   server.once("listening", resolve)
@@ -96,6 +110,7 @@ async function shutdown(signal) {
   shuttingDown = true
   console.log(`[codearts2api] 收到 ${signal}，正在关闭…`)
   expiryGuard.stop()
+  dailyClaim.stop()
   // 兜底强制退出：插件清理里可能有等待网络的部分（如 captcha 子进程回收），
   // 不能让它无限期吊住进程。仍在飞行的请求由 closeAllConnections 收掉。
   const force = setTimeout(() => {

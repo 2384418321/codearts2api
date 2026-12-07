@@ -293,6 +293,12 @@ export async function createHttpServer(host, options: any = {}) {
       sendAdminJson(response, 200, { entries: options.expiryGuard.list() })
     })
   }
+  // 零点抢领：暴露当日各渠道的抢领结果（领取数/已领数/到账积分）。
+  if (options.dailyClaim) {
+    adminApi.get("/daily-claim/api/status", adminGuard, (_request: any, response: any) => {
+      sendAdminJson(response, 200, { state: options.dailyClaim.state() })
+    })
+  }
   // nginx auth_request 探针：仅已登录管理会话返回 200，用于保护 /admin/login-view/（noVNC）。
   adminApi.get("/login-view-auth", adminGuard, (_request, response) => {
     response.sendStatus(200)
